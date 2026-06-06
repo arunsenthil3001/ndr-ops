@@ -1,445 +1,785 @@
 #!/usr/bin/env node
-// NDR Ops — Dataset Generator & Importer
-// Generates 2,000 NDR records + 6 waves and inserts into Supabase
+// NDR Ops v2 — Dataset Generator
+// 5,500 records with 33 seeded patterns
 
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://tmakiadgtgfyvmapyjup.supabase.co';
-const SUPABASE_KEY = process.env.SUPABASE_SECRET_KEY;
+const SUPA_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://tmakiadgtgfyvmapyjup.supabase.co';
+const SUPA_KEY = process.env.SUPABASE_SECRET_KEY;
 
 // ── Helpers ────────────────────────────────────────────────────────────────
-
 function uuid() {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
     const r = Math.random() * 16 | 0;
     return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
   });
 }
+const rnd    = (a, b) => Math.random() * (b - a) + a;
+const rndInt = (a, b) => Math.floor(rnd(a, b + 1));
+const pick   = arr => arr[Math.floor(Math.random() * arr.length)];
 
-function rnd(min, max) { return Math.random() * (max - min) + min; }
-function rndInt(min, max) { return Math.floor(rnd(min, max + 1)); }
-function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
-function pickN(arr, n) {
-  const a = [...arr]; const out = [];
-  for (let i = 0; i < n; i++) { const j = rndInt(i, a.length - 1); [a[i], a[j]] = [a[j], a[i]]; out.push(a[i]); }
-  return out;
+function ts(dateStr, h, m, s = 0) {
+  return new Date(`${dateStr}T${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}+04:00`).toISOString();
 }
+function addSec(t, s) { return new Date(new Date(t).getTime() + s * 1000).toISOString(); }
 
-function tsAt(dateStr, hour, minute, second = 0) {
-  return new Date(`${dateStr}T${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')}:${String(second).padStart(2,'0')}+04:00`).toISOString();
-}
-
-function addSeconds(ts, secs) {
-  return new Date(new Date(ts).getTime() + secs * 1000).toISOString();
-}
-
-// ── Config ─────────────────────────────────────────────────────────────────
-
-const TODAY = new Date().toISOString().slice(0, 10);
+const TODAY = new Date().toISOString().slice(0,10);
+const YESTERDAY = new Date(Date.now() - 86400000).toISOString().slice(0,10);
 
 const HUBS = {
-  DSO: { city: 'Dubai', currency: 'AED', language: 'ar', zones: ['Al Barsha','Dubai Silicon Oasis','International City','Discovery Gardens','Jumeirah Village Circle'], zoneCodes: ['BAR','DSO','IC','DG','JVC'], lat: 25.1, lng: 55.4 },
-  RUH: { city: 'Riyadh', currency: 'SAR', language: 'ar', zones: ['Al Olaya','Al Malaz','Al Rawdah','Diplomatic Quarter','Al Suwaidi'], zoneCodes: ['OLY','MLZ','RWD','DQ','SUW'], lat: 24.7, lng: 46.7 }
+  DSO: { city:'Dubai South',    currency:'AED', lat:25.05, lng:55.18,
+         zones:['Al Barsha','Dubai Silicon Oasis','International City','Discovery Gardens','Jumeirah Village Circle'],
+         codes:['BAR','DSO','IC','DG','JVC'] },
+  RUH: { city:'Riyadh Central', currency:'SAR', lat:24.69, lng:46.72,
+         zones:['Al Olaya','Al Malaz','Al Rawdah','Diplomatic Quarter','Al Suwaidi'],
+         codes:['OLY','MLZ','RWD','DQ','SUW'] },
 };
+
+const FIRST_NAMES = ['Ahmed','Mohammed','Fatima','Sara','Omar','Khalid','Nour','Tariq','Layla','Hassan',
+  'Aisha','Ibrahim','Mariam','Yousef','Reem','Ali','Hana','Sami','Dana','Faris'];
+const LAST_NAMES = ['Al-Mansouri','Al-Rashidi','Al-Farsi','Al-Zahra','Mohammed','Hassan','Al-Maliki',
+  'Al-Harbi','Al-Ghamdi','Al-Shehri','Al-Otaibi','Al-Zahrani','Al-Asmari','Ibrahim','Abdullah'];
 
 const CATEGORIES = ['Electronics','Fashion','Home & Kitchen','Beauty','Sports','Toys','Books','Grocery','Automotive','Health'];
 
-const GEO_GATED_REASONS = ['CUSTOMER_UNAVAILABLE','ACCESS_DENIED','CUSTOMER_UNAVAILABLE_PRAYER_TIME','BUILDING_NO_MALE_ACCESS'];
-const OPEN_REASONS = ['WRONG_ADDRESS','CUSTOMER_REFUSED_COD','CUSTOMER_REFUSED_ITEM','PHONE_UNREACHABLE','SHIPMENT_DAMAGED','WEATHER_DELAY','CUSTOMER_REQUESTED_RESCHEDULE','DUPLICATE_ORDER_CANCELLED','ADDRESS_LANDMARK_NOT_FOUND','COD_AMOUNT_DISPUTED','CUSTOMER_WANTS_OPEN_BOX'];
-const WHATSAPP_RESPONSES = ['NO_RESPONSE','CONFIRMED_AVAILABLE','ATTEMPT_DISPUTED','REQUESTED_RESCHEDULE','CONFIRMED_RTO'];
+const GEO_GATED  = ['CUSTOMER_UNAVAILABLE','ACCESS_DENIED','CUSTOMER_UNAVAILABLE_PRAYER_TIME','BUILDING_NO_MALE_ACCESS'];
+const OPEN_CODES = ['WRONG_ADDRESS','CUSTOMER_REFUSED_COD','CUSTOMER_REFUSED_ITEM','PHONE_UNREACHABLE',
+  'SHIPMENT_DAMAGED','WEATHER_DELAY','CUSTOMER_REQUESTED_RESCHEDULE','DUPLICATE_ORDER_CANCELLED',
+  'ADDRESS_LANDMARK_NOT_FOUND','COD_AMOUNT_DISPUTED','CUSTOMER_WANTS_OPEN_BOX'];
+const WA_RESP    = ['NO_RESPONSE','ATTEMPT_CONFIRMED','ATTEMPT_DISPUTED','REQUESTED_RESCHEDULE'];
 
-// ── Wave definitions ───────────────────────────────────────────────────────
-
+// ── Wave seed records ──────────────────────────────────────────────────────
 const WAVE_DEFS = [
-  { hub: 'DSO', waveNum: 1, dispatch: '08:00', close: '11:00', count: 367 },
-  { hub: 'DSO', waveNum: 2, dispatch: '13:00', close: '16:00', count: 398 },
-  { hub: 'DSO', waveNum: 3, dispatch: '17:00', close: '20:00', count: 335 },
-  { hub: 'RUH', waveNum: 1, dispatch: '08:00', close: '11:00', count: 298 },
-  { hub: 'RUH', waveNum: 2, dispatch: '13:00', close: '16:00', count: 312 },
-  { hub: 'RUH', waveNum: 3, dispatch: '17:00', close: '20:00', count: 290 },
+  // TODAY
+  { hub:'DSO', waveNum:1, date:TODAY, dispatch:'08:00', close:'11:00', count:950,  riders:18, status:'CLOSED' },
+  { hub:'DSO', waveNum:2, date:TODAY, dispatch:'13:00', close:'16:00', count:1050, riders:20, status:'ACTIVE' },
+  { hub:'DSO', waveNum:3, date:TODAY, dispatch:'17:00', close:'20:00', count:800,  riders:16, status:'PENDING' },
+  { hub:'RUH', waveNum:1, date:TODAY, dispatch:'08:00', close:'11:00', count:780,  riders:14, status:'CLOSED' },
+  { hub:'RUH', waveNum:2, date:TODAY, dispatch:'13:00', close:'16:00', count:820,  riders:16, status:'ACTIVE' },
+  { hub:'RUH', waveNum:3, date:TODAY, dispatch:'17:00', close:'20:00', count:600,  riders:12, status:'PENDING' },
+  // YESTERDAY
+  { hub:'DSO', waveNum:1, date:YESTERDAY, dispatch:'08:00', close:'11:00', count:94,  riders:18, status:'COMPLETE' },
+  { hub:'DSO', waveNum:2, date:YESTERDAY, dispatch:'13:00', close:'16:00', count:94,  riders:20, status:'COMPLETE' },
+  { hub:'DSO', waveNum:3, date:YESTERDAY, dispatch:'17:00', close:'20:00', count:92,  riders:16, status:'COMPLETE' },
+  { hub:'RUH', waveNum:1, date:YESTERDAY, dispatch:'08:00', close:'11:00', count:74,  riders:14, status:'COMPLETE' },
+  { hub:'RUH', waveNum:2, date:YESTERDAY, dispatch:'13:00', close:'16:00', count:74,  riders:16, status:'COMPLETE' },
+  { hub:'RUH', waveNum:3, date:YESTERDAY, dispatch:'17:00', close:'20:00', count:72,  riders:12, status:'COMPLETE' },
 ];
 
-// ── Base NDR builder ───────────────────────────────────────────────────────
+function buildWaves() {
+  return WAVE_DEFS.map(w => {
+    const [dh,dm] = w.dispatch.split(':').map(Number);
+    const [ch,cm] = w.close.split(':').map(Number);
+    const ndrCount = w.count;
+    return {
+      id: uuid(), hub_id:w.hub, wave_number:w.waveNum, wave_date:w.date,
+      dispatch_time: ts(w.date,dh,dm), close_time: ts(w.date,ch,cm),
+      status: w.status,
+      total_orders: w.count + rndInt(80,200),
+      total_ndrs: ndrCount,
+      intelligence_run_at: w.status === 'CLOSED' || w.status === 'COMPLETE' ? ts(w.date,dh+3,15) : null,
+      created_at: new Date().toISOString(),
+    };
+  });
+}
 
-function baseNdr(hubId, waveNum, zone, overrides = {}) {
+// ── Base NDR ───────────────────────────────────────────────────────────────
+function baseNdr(hubId, waveNum, date, zone, overrides={}) {
   const hub = HUBS[hubId];
-  const zoneIdx = hub.zones.indexOf(zone);
-  const zoneCode = hub.zoneCodes[zoneIdx] || zone.slice(0,3).toUpperCase();
-  const paymentType = Math.random() < 0.55 ? 'COD' : 'PREPAID';
-  const orderValue = parseFloat(rnd(30, 600).toFixed(2));
-  const codAmount = paymentType === 'COD' ? orderValue : 0;
-  const attemptNum = Math.random() < 0.65 ? 1 : Math.random() < 0.8 ? 2 : 3;
-  const riderId = `R${String(rndInt(1,30)).padStart(2,'0')}-${hubId}`;
-  const customerId = `C${String(rndInt(1000,9999))}`;
-  const lifetimeOrders = rndInt(1, 40);
-  const lifetimeSuc = rndInt(0, lifetimeOrders);
-  const lifetimeRTO = lifetimeOrders - lifetimeSuc;
-  const rtoRate = parseFloat((lifetimeRTO / Math.max(lifetimeOrders, 1)).toFixed(2));
-  const codOrders = rndInt(0, Math.ceil(lifetimeOrders * 0.7));
-  const codRefusals = rndInt(0, Math.ceil(codOrders * 0.15));
-  const codRefusalRate = parseFloat((codRefusals / Math.max(codOrders, 1)).toFixed(2));
-  const reasons = [...GEO_GATED_REASONS, ...OPEN_REASONS.filter(r => !(r === 'CUSTOMER_REFUSED_COD' && paymentType !== 'COD'))];
-  const reason = pick(reasons);
-  const isGeoGated = GEO_GATED_REASONS.includes(reason);
-  const dispatch = WAVE_DEFS.find(w => w.hub === hubId && w.waveNum === waveNum);
-  const [dh, dm] = dispatch.dispatch.split(':').map(Number);
-  const attemptHour = dh + rndInt(0, 2);
-  const attemptMin = rndInt(0, 59);
-  const waTs = Math.random() < 0.6 ? addSeconds(tsAt(TODAY, attemptHour, attemptMin), rndInt(300, 7200)) : null;
-  const waResponse = waTs ? pick(WHATSAPP_RESPONSES) : 'NO_RESPONSE';
-  const riderNdrRate30 = parseFloat(rnd(0.08, 0.20).toFixed(2));
-  const riderTodayAttempts = rndInt(8, 18);
-  const riderTodayNdrs = Math.round(riderTodayAttempts * rnd(0.10, 0.20));
-  const zoneRate = parseFloat(rnd(0.10, 0.22).toFixed(2));
-  const zoneBaseline = parseFloat(rnd(0.10, 0.18).toFixed(2));
+  const zi  = hub.zones.indexOf(zone);
+  const zc  = hub.codes[zi] || zone.slice(0,3).toUpperCase();
+  const pay = Math.random() < 0.55 ? 'COD' : 'PREPAID';
+  const val = parseFloat(rnd(30,600).toFixed(2));
+  const att = Math.random()<0.65 ? 1 : Math.random()<0.8 ? 2 : 3;
+  const rider = `R${String(rndInt(1,20)).padStart(2,'0')}-${hubId}`;
+  const cId   = `C${String(rndInt(10000,99999))}`;
+  const fn    = pick(FIRST_NAMES), ln = pick(LAST_NAMES);
+  const lo    = rndInt(1,40);
+  const ls    = rndInt(0,lo);
+  const lrto  = lo - ls;
+  const rtoR  = parseFloat((lrto/Math.max(lo,1)).toFixed(2));
+  const codO  = rndInt(0,Math.ceil(lo*0.7));
+  const codRef= rndInt(0,Math.ceil(codO*0.15));
+  const codRR = parseFloat((codRef/Math.max(codO,1)).toFixed(2));
+  const wdef  = WAVE_DEFS.find(w=>w.hub===hubId&&w.waveNum===waveNum&&w.date===date);
+  const [dh]  = wdef.dispatch.split(':').map(Number);
+  const ahr   = dh + rndInt(0,2), amn = rndInt(0,59);
+  const waTs  = Math.random()<0.4 ? addSec(ts(date,ahr,amn),rndInt(300,7200)) : null;
+  const waR   = waTs ? pick(WA_RESP) : 'NO_RESPONSE';
+  const reasons = [...GEO_GATED, ...OPEN_CODES.filter(r=>!(r==='CUSTOMER_REFUSED_COD'&&pay!=='COD'))];
+  const reason  = pick(reasons);
+  const isGeo   = GEO_GATED.includes(reason);
+  const r30     = parseFloat(rnd(0.08,0.20).toFixed(2));
+  const rTA     = rndInt(8,18);
+  const rTN     = Math.round(rTA*rnd(0.10,0.20));
+  const zR      = parseFloat(rnd(0.10,0.22).toFixed(2));
+  const zB      = parseFloat(rnd(0.10,0.18).toFixed(2));
 
   return {
-    id: uuid(),
-    hub_id: hubId,
-    hub_city: hub.city,
-    wave_number: waveNum,
-    zone_name: zone,
-    postcode: `${zoneCode}-${rndInt(100,499)}`,
-    order_id: `ORD-${rndInt(100000,999999)}`,
-    order_value: orderValue,
-    currency: hub.currency,
-    payment_type: paymentType,
-    cod_amount: codAmount,
-    product_category: pick(CATEGORIES),
-    attempt_number: attemptNum,
-    attempt_timestamp: tsAt(TODAY, attemptHour, attemptMin),
-    delivery_sla: pick(['SAME_DAY','NEXT_DAY','EXPRESS']),
-    customer_id: customerId,
-    customer_address_raw: `${rndInt(1,200)} ${zone} Street, ${hub.city}`,
-    customer_phone_verified: Math.random() > 0.15,
-    customer_language: pick(['ar','en','ur','hi']),
-    customer_lifetime_order_count: lifetimeOrders,
-    customer_lifetime_successful_delivery_count: lifetimeSuc,
-    customer_lifetime_rto_count: lifetimeRTO,
-    customer_lifetime_rto_rate: rtoRate,
-    customer_cod_order_count: codOrders,
-    customer_cod_refusal_count: codRefusals,
-    customer_cod_refusal_rate: codRefusalRate,
-    customer_last_successful_delivery_days_ago: rndInt(0, 180),
-    customer_whatsapp_engagement_rate: parseFloat(rnd(0.1, 0.85).toFixed(2)),
-    customer_account_age_days: rndInt(30, 1500),
-    customer_address_previously_successful: Math.random() > 0.3,
-    customer_is_first_time_buyer: lifetimeOrders === 1,
-    customer_open_box_request_history: rndInt(0, 2),
-    customer_prepaid_order_count: lifetimeOrders - codOrders,
-    rider_id: riderId,
-    rider_geo_lat: parseFloat((hub.lat + rnd(-0.05, 0.05)).toFixed(6)),
-    rider_geo_lng: parseFloat((hub.lng + rnd(-0.05, 0.05)).toFixed(6)),
-    geo_validated: isGeoGated ? Math.random() > 0.1 : Math.random() > 0.4,
-    dwell_time_seconds: rndInt(60, 600),
-    reason_code: reason,
-    reason_code_geo_gated: isGeoGated,
-    photo_proof_uploaded: Math.random() > 0.3,
-    customer_whatsapp_response: waResponse,
-    customer_whatsapp_response_timestamp: waTs,
-    rider_30day_ndr_rate: riderNdrRate30,
-    rider_today_ndr_count: riderTodayNdrs,
-    rider_today_total_attempts: riderTodayAttempts,
-    zone_today_ndr_rate: zoneRate,
-    zone_baseline_ndr_rate_30day: zoneBaseline,
+    id:uuid(), hub_id:hubId, hub_city:hub.city, wave_number:waveNum,
+    zone_name:zone, postcode:`${zc}-${rndInt(100,499)}`,
+    order_id:`ORD-${hubId}-${rndInt(100000,999999)}`,
+    order_value:val, currency:hub.currency, payment_type:pay,
+    cod_amount: pay==='COD'?val:0, product_category:pick(CATEGORIES),
+    attempt_number:att, attempt_timestamp:ts(date,ahr,amn),
+    delivery_sla:pick(['SAME_DAY','NEXT_DAY','EXPRESS']),
+    customer_id:cId,
+    customer_address_raw:`${rndInt(1,200)} ${zone} Street, ${hub.city}`,
+    customer_phone_verified: Math.random()>0.15,
+    customer_language:pick(['ar','en','ur','hi']),
+    customer_lifetime_order_count:lo,
+    customer_lifetime_successful_delivery_count:ls,
+    customer_lifetime_rto_count:lrto,
+    customer_lifetime_rto_rate:rtoR,
+    customer_cod_order_count:codO,
+    customer_cod_refusal_count:codRef,
+    customer_cod_refusal_rate:codRR,
+    customer_last_successful_delivery_days_ago:rndInt(0,180),
+    customer_whatsapp_engagement_rate:parseFloat(rnd(0.1,0.85).toFixed(2)),
+    customer_account_age_days:rndInt(30,1500),
+    customer_address_previously_successful: Math.random()>0.3,
+    customer_is_first_time_buyer: lo===1,
+    customer_open_box_request_history:rndInt(0,2),
+    customer_prepaid_order_count:lo-codO,
+    rider_id:rider,
+    rider_geo_lat: parseFloat((hub.lat+rnd(-0.04,0.04)).toFixed(6)),
+    rider_geo_lng: parseFloat((hub.lng+rnd(-0.04,0.04)).toFixed(6)),
+    geo_validated: isGeo?Math.random()>0.1:Math.random()>0.4,
+    dwell_time_seconds:rndInt(60,600),
+    reason_code:reason, reason_code_geo_gated:isGeo,
+    photo_proof_uploaded:Math.random()>0.3,
+    customer_whatsapp_response:waR,
+    customer_whatsapp_response_timestamp:waTs,
+    rider_30day_ndr_rate:r30,
+    rider_today_ndr_count:rTN,
+    rider_today_total_attempts:rTA,
+    zone_today_ndr_rate:zR,
+    zone_baseline_ndr_rate_30day:zB,
+    created_at:new Date().toISOString(),
     ...overrides
   };
 }
 
 // ── Pattern generators ─────────────────────────────────────────────────────
 
-// P1 — Rider fraud, DSO Wave 1, R07-DSO (23 records)
-function genP1() {
-  const records = [];
-  const baseTime = tsAt(TODAY, 8, 1);
-  for (let i = 0; i < 23; i++) {
-    const ts = addSeconds(baseTime, i * rndInt(20, 35));
-    const isDisputed = i < 7;
-    records.push(baseNdr('DSO', 1, 'Dubai Silicon Oasis', {
-      rider_id: 'R07-DSO',
-      reason_code: 'CUSTOMER_UNAVAILABLE',
-      reason_code_geo_gated: true,
-      geo_validated: true,
-      dwell_time_seconds: rndInt(15, 35),
-      attempt_timestamp: ts,
-      customer_whatsapp_response: isDisputed ? 'ATTEMPT_DISPUTED' : 'NO_RESPONSE',
-      customer_whatsapp_response_timestamp: isDisputed ? addSeconds(ts, rndInt(600, 3600)) : null,
-      rider_30day_ndr_rate: 0.12,
-      rider_today_ndr_count: i + 1,
-      rider_today_total_attempts: i + 1 + rndInt(0, 2),
-      zone_today_ndr_rate: parseFloat(((i + 1) / (i + 1 + rndInt(0, 2))).toFixed(2)),
-      zone_baseline_ndr_rate_30day: 0.13,
-      payment_type: 'COD',
-      cod_amount: parseFloat(rnd(80, 350).toFixed(2)),
-      order_value: parseFloat(rnd(80, 350).toFixed(2)),
-      postcode: 'DSO-201',
+// P1 — R07-DSO fake attempt cluster (23)
+function genP1(waveIds) {
+  const out=[];
+  for(let i=0;i<23;i++){
+    const t=addSec(ts(TODAY,8,1),i*rndInt(18,28));
+    out.push(baseNdr('DSO',1,TODAY,'Dubai Silicon Oasis',{
+      rider_id:'R07-DSO', reason_code:'CUSTOMER_UNAVAILABLE', reason_code_geo_gated:true,
+      geo_validated:true, dwell_time_seconds:rndInt(15,35), attempt_timestamp:t,
+      customer_whatsapp_response: i<7?'ATTEMPT_DISPUTED':'NO_RESPONSE',
+      customer_whatsapp_response_timestamp: i<7?addSec(t,rndInt(600,3600)):null,
+      rider_30day_ndr_rate:0.12, rider_today_ndr_count:i+1,
+      rider_today_total_attempts:i+1+rndInt(0,2),
+      zone_today_ndr_rate:parseFloat(((i+1)/(i+1+rndInt(0,2))).toFixed(2)),
+      zone_baseline_ndr_rate_30day:0.13,
+      payment_type:'COD', order_value:parseFloat(rnd(80,350).toFixed(2)),
+      postcode:'DSO-201',
     }));
   }
-  return records;
+  return out;
 }
 
-// P2 — Zone mapping failure, RUH Wave 1, Al Suwaidi (~60 records)
+// P2 — R07-DSO pending (15) — not yet attempted
 function genP2() {
-  const records = [];
-  const riders = ['R11-RUH','R14-RUH','R17-RUH','R19-RUH','R22-RUH','R25-RUH'];
-  for (let i = 0; i < 60; i++) {
-    const rider = pick(riders);
-    const isMainReason = Math.random() < 0.78;
-    records.push(baseNdr('RUH', 1, 'Al Suwaidi', {
-      rider_id: rider,
-      reason_code: isMainReason ? 'ADDRESS_LANDMARK_NOT_FOUND' : pick(['WRONG_ADDRESS','PHONE_UNREACHABLE']),
-      reason_code_geo_gated: false,
-      postcode: `SUW-${rndInt(300, 399)}`,
-      customer_address_previously_successful: false,
-      zone_today_ndr_rate: 0.41,
-      zone_baseline_ndr_rate_30day: 0.14,
-      geo_validated: false,
+  const out=[];
+  for(let i=0;i<15;i++){
+    out.push(baseNdr('DSO',1,TODAY,pick(['Al Barsha','Dubai Silicon Oasis','JVC']),{
+      rider_id:'R07-DSO', attempt_number:0,
+      reason_code:null, reason_code_geo_gated:false,
+      attempt_timestamp:null, geo_validated:false,
+      customer_whatsapp_response:'NO_RESPONSE',
+      dwell_time_seconds:0, rider_30day_ndr_rate:0.12,
+      rider_today_ndr_count:23, rider_today_total_attempts:38,
     }));
   }
-  return records;
+  return out;
 }
 
-// P3 — Prayer time cluster, RUH Wave 2 (34 records) — LEGITIMATE
+// P3 — Same-route reattempt eligible (12)
 function genP3() {
-  const records = [];
-  for (let i = 0; i < 34; i++) {
-    const min = rndInt(5, 55);
-    records.push(baseNdr('RUH', 2, pick(HUBS.RUH.zones), {
-      reason_code: 'CUSTOMER_UNAVAILABLE_PRAYER_TIME',
-      reason_code_geo_gated: true,
-      geo_validated: true,
-      attempt_timestamp: tsAt(TODAY, 12, min),
-      customer_whatsapp_response_timestamp: null,
-      customer_whatsapp_response: 'NO_RESPONSE',
-      dwell_time_seconds: rndInt(120, 240),
+  const out=[];
+  for(let i=0;i<12;i++){
+    out.push(baseNdr('DSO',1,TODAY,'Al Barsha',{
+      reason_code:'CUSTOMER_UNAVAILABLE', attempt_number:1,
+      customer_whatsapp_response:'ATTEMPT_CONFIRMED',
+      customer_whatsapp_response_timestamp: addSec(ts(TODAY,9,rndInt(0,59)),rndInt(300,900)),
+      geo_validated:true, dwell_time_seconds:rndInt(120,300),
+      rider_30day_ndr_rate:parseFloat(rnd(0.09,0.15).toFixed(2)),
     }));
   }
-  return records;
+  return out;
 }
 
-// P4 — High value COD at risk, DSO Wave 2 (11 records)
+// P4 — High-value COD validation call (18)
 function genP4() {
-  const records = [];
-  for (let i = 0; i < 11; i++) {
-    const val = parseFloat(rnd(800, 2400).toFixed(2));
-    records.push(baseNdr('DSO', 2, pick(HUBS.DSO.zones), {
-      payment_type: 'COD',
-      order_value: val,
-      cod_amount: val,
-      attempt_number: 2,
-      reason_code: Math.random() < 0.6 ? 'CUSTOMER_UNAVAILABLE' : 'PHONE_UNREACHABLE',
-      customer_whatsapp_response: 'NO_RESPONSE',
-      customer_whatsapp_response_timestamp: null,
+  const out=[];
+  for(let i=0;i<18;i++){
+    const val=parseFloat(rnd(800,2400).toFixed(2));
+    out.push(baseNdr('DSO',1,TODAY,pick(['Dubai Silicon Oasis','Al Barsha']),{
+      payment_type:'COD', order_value:val, cod_amount:val,
+      attempt_number:1, reason_code:'CUSTOMER_UNAVAILABLE',
+      customer_whatsapp_response:'NO_RESPONSE',
+      customer_address_previously_successful:true,
+      customer_lifetime_order_count:rndInt(5,20),
+      geo_validated:true, dwell_time_seconds:rndInt(120,300),
+      rider_id:`R${String(rndInt(1,20)).padStart(2,'0')}-DSO`,
+      zone_today_ndr_rate:0.13, zone_baseline_ndr_rate_30day:0.12,
     }));
   }
-  return records;
+  return out;
 }
 
-// P5 — Customer elimination, both hubs Wave 1 (27 records)
+// P5 — Genuine unavailable WA confirmed (34)
 function genP5() {
-  const records = [];
-
-  // Do-not-attempt: 6 × COD refused twice + NO_RESPONSE
-  for (let i = 0; i < 6; i++) {
-    const val = parseFloat(rnd(100, 500).toFixed(2));
-    records.push(baseNdr(pick(['DSO','RUH']), 1, pick(HUBS.DSO.zones), {
-      payment_type: 'COD', order_value: val, cod_amount: val,
-      customer_cod_refusal_count: 2, customer_cod_refusal_rate: 0.67,
-      attempt_number: 2, reason_code: 'CUSTOMER_REFUSED_COD',
-      customer_whatsapp_response: 'NO_RESPONSE', customer_whatsapp_response_timestamp: null,
+  const out=[];
+  for(let i=0;i<34;i++){
+    out.push(baseNdr('DSO',1,TODAY,pick(HUBS.DSO.zones),{
+      reason_code:'CUSTOMER_UNAVAILABLE', attempt_number:1,
+      customer_whatsapp_response:'ATTEMPT_CONFIRMED',
+      customer_whatsapp_response_timestamp: addSec(ts(TODAY,9,rndInt(0,59)),rndInt(300,1800)),
+      geo_validated:true, dwell_time_seconds:rndInt(90,240),
     }));
   }
-  // Do-not-attempt: 4 × high RTO rate attempt 2
-  for (let i = 0; i < 4; i++) {
-    records.push(baseNdr(pick(['DSO','RUH']), 1, pick(HUBS.RUH.zones), {
-      customer_lifetime_rto_rate: parseFloat(rnd(0.62, 0.85).toFixed(2)),
-      attempt_number: 2, reason_code: 'CUSTOMER_UNAVAILABLE',
-      customer_whatsapp_response: 'NO_RESPONSE',
-    }));
-  }
-  // Do-not-attempt: 3 × PHONE_UNREACHABLE + address never succeeded
-  for (let i = 0; i < 3; i++) {
-    records.push(baseNdr(pick(['DSO','RUH']), 1, pick(HUBS.DSO.zones), {
-      reason_code: 'PHONE_UNREACHABLE', customer_address_previously_successful: false,
-      attempt_number: 2, customer_whatsapp_response: 'NO_RESPONSE',
-    }));
-  }
-  // Do-not-attempt: 3 × open box request attempt 2
-  for (let i = 0; i < 3; i++) {
-    records.push(baseNdr(pick(['DSO','RUH']), 1, pick(HUBS.DSO.zones), {
-      reason_code: 'CUSTOMER_WANTS_OPEN_BOX',
-      customer_open_box_request_history: rndInt(2, 4),
-      attempt_number: 2, customer_whatsapp_response: 'NO_RESPONSE',
-    }));
-  }
-  // Do-not-attempt: 2 × disputed + zero engagement
-  for (let i = 0; i < 2; i++) {
-    records.push(baseNdr(pick(['DSO','RUH']), 1, pick(HUBS.RUH.zones), {
-      customer_whatsapp_response: 'ATTEMPT_DISPUTED',
-      customer_whatsapp_engagement_rate: parseFloat(rnd(0.0, 0.05).toFixed(2)),
-      attempt_number: 2, reason_code: 'CUSTOMER_UNAVAILABLE',
-    }));
-  }
-  // Hold-retry: 9 × attempt 1, prayer time / NO_RESPONSE, low RTO rate
-  for (let i = 0; i < 9; i++) {
-    records.push(baseNdr('RUH', 1, pick(HUBS.RUH.zones), {
-      attempt_number: 1,
-      reason_code: Math.random() < 0.5 ? 'CUSTOMER_UNAVAILABLE_PRAYER_TIME' : 'CUSTOMER_UNAVAILABLE',
-      customer_whatsapp_response: 'NO_RESPONSE',
-      customer_lifetime_rto_rate: parseFloat(rnd(0.05, 0.25).toFixed(2)),
-    }));
-  }
-  return records;
+  return out;
 }
 
-// ── Normal noise filler ────────────────────────────────────────────────────
-
-function genNoise(hubId, waveNum, count) {
-  const hub = HUBS[hubId];
-  const records = [];
-  for (let i = 0; i < count; i++) {
-    records.push(baseNdr(hubId, waveNum, pick(hub.zones)));
+// P6 — COD chronic refuser (14)
+function genP6() {
+  const out=[];
+  for(let i=0;i<14;i++){
+    out.push(baseNdr('DSO',1,TODAY,pick(HUBS.DSO.zones),{
+      payment_type:'COD', reason_code:'CUSTOMER_REFUSED_COD',
+      customer_cod_refusal_count:rndInt(3,6),
+      customer_cod_refusal_rate:parseFloat(rnd(0.6,0.9).toFixed(2)),
+      attempt_number:2, customer_whatsapp_response:'NO_RESPONSE',
+    }));
   }
-  return records;
+  return out;
 }
 
-// ── Build all records ──────────────────────────────────────────────────────
+// P7 — Damaged item (8)
+function genP7() {
+  const out=[];
+  for(let i=0;i<8;i++){
+    out.push(baseNdr('DSO',1,TODAY,pick(HUBS.DSO.zones),{
+      reason_code:'SHIPMENT_DAMAGED', photo_proof_uploaded:true,
+      customer_whatsapp_response:'NO_RESPONSE', geo_validated:true,
+    }));
+  }
+  return out;
+}
 
-function buildAllRecords() {
-  const p1 = genP1(); // 23 DSO W1
-  const p2 = genP2(); // 60 RUH W1
-  const p3 = genP3(); // 34 RUH W2
-  const p4 = genP4(); // 11 DSO W2
-  const p5 = genP5(); // 27 mixed W1
+// P8 — Suspicious order (6)
+function genP8() {
+  const out=[];
+  for(let i=0;i<6;i++){
+    const val=parseFloat(rnd(600,1800).toFixed(2));
+    out.push(baseNdr('DSO',1,TODAY,pick(HUBS.DSO.zones),{
+      reason_code:'PHONE_UNREACHABLE', customer_phone_verified:false,
+      customer_address_previously_successful:false,
+      customer_is_first_time_buyer:true, payment_type:'COD',
+      order_value:val, cod_amount:val, customer_lifetime_order_count:1,
+      customer_whatsapp_response:'NO_RESPONSE',
+    }));
+  }
+  return out;
+}
 
-  // Pattern counts per slot:
-  // DSO W1: 23(P1) + some(P5) + noise = 367
-  // DSO W2: 11(P4) + noise = 398
-  // DSO W3: noise = 335
-  // RUH W1: 60(P2) + some(P5) + noise = 298
-  // RUH W2: 34(P3) + noise = 312
-  // RUH W3: noise = 290
+// P9 — Building no male access (11)
+function genP9() {
+  const out=[];
+  for(let i=0;i<11;i++){
+    out.push(baseNdr('DSO',1,TODAY,pick(['International City','Discovery Gardens']),{
+      reason_code:'BUILDING_NO_MALE_ACCESS', geo_validated:true,
+      dwell_time_seconds:rndInt(60,180),
+    }));
+  }
+  return out;
+}
 
-  const p5_dso = p5.filter(r => r.hub_id === 'DSO');
-  const p5_ruh = p5.filter(r => r.hub_id === 'RUH');
+// P10 — Al Barsha new development (28)
+function genP10() {
+  const out=[];
+  const riders=['R02-DSO','R05-DSO','R09-DSO','R13-DSO','R17-DSO','R20-DSO'];
+  for(let i=0;i<28;i++){
+    out.push(baseNdr('DSO',2,TODAY,'Al Barsha',{
+      postcode:'BAR-341', rider_id:pick(riders),
+      reason_code: Math.random()<0.89?'ADDRESS_LANDMARK_NOT_FOUND':'WRONG_ADDRESS',
+      customer_address_previously_successful:false,
+      zone_today_ndr_rate:0.38, zone_baseline_ndr_rate_30day:0.14,
+      geo_validated:false, dwell_time_seconds:rndInt(180,420),
+    }));
+  }
+  return out;
+}
 
-  const dso_w1_noise = genNoise('DSO', 1, 367 - 23 - p5_dso.length);
-  const dso_w2_noise = genNoise('DSO', 2, 398 - 11);
-  const dso_w3_noise = genNoise('DSO', 3, 335);
-  const ruh_w1_noise = genNoise('RUH', 1, 298 - 60 - p5_ruh.length);
-  const ruh_w2_noise = genNoise('RUH', 2, 312 - 34);
-  const ruh_w3_noise = genNoise('RUH', 3, 290);
+// P11 — High-value COD window closing (11)
+function genP11() {
+  const out=[];
+  for(let i=0;i<11;i++){
+    const val=parseFloat(rnd(500,2000).toFixed(2));
+    out.push(baseNdr('DSO',2,TODAY,pick(HUBS.DSO.zones),{
+      payment_type:'COD', order_value:val, cod_amount:val,
+      attempt_number:2, reason_code:Math.random()<0.6?'CUSTOMER_UNAVAILABLE':'PHONE_UNREACHABLE',
+      customer_whatsapp_response:'NO_RESPONSE',
+      attempt_timestamp:ts(TODAY,16,rndInt(30,55)),
+    }));
+  }
+  return out;
+}
+
+// P12 — COD amount disputed (16)
+function genP12() {
+  const out=[];
+  for(let i=0;i<16;i++){
+    out.push(baseNdr('DSO',2,TODAY,pick(HUBS.DSO.zones),{
+      reason_code:'COD_AMOUNT_DISPUTED', attempt_number:1,
+      customer_whatsapp_response:'NO_RESPONSE', payment_type:'COD',
+    }));
+  }
+  return out;
+}
+
+// P13 — Open box policy conflict (9)
+function genP13() {
+  const out=[];
+  for(let i=0;i<9;i++){
+    out.push(baseNdr('DSO',2,TODAY,pick(HUBS.DSO.zones),{
+      reason_code:'CUSTOMER_WANTS_OPEN_BOX', attempt_number:2,
+      customer_open_box_request_history:rndInt(2,4),
+      customer_whatsapp_response:'NO_RESPONSE',
+    }));
+  }
+  return out;
+}
+
+// P14 — Access denied gated community (14)
+function genP14() {
+  const out=[];
+  for(let i=0;i<14;i++){
+    out.push(baseNdr('DSO',2,TODAY,pick(['JVC','Discovery Gardens']),{
+      reason_code:'ACCESS_DENIED', geo_validated:true,
+      dwell_time_seconds:rndInt(60,180),
+    }));
+  }
+  return out;
+}
+
+// P15 — Wave 1 carryover attempt 2 (32)
+function genP15() {
+  const out=[];
+  for(let i=0;i<32;i++){
+    out.push(baseNdr('DSO',2,TODAY,pick(HUBS.DSO.zones),{
+      attempt_number:2, reason_code:pick(['CUSTOMER_UNAVAILABLE','PHONE_UNREACHABLE','WRONG_ADDRESS']),
+    }));
+  }
+  return out;
+}
+
+// P16 — Evening urgent window (22)
+function genP16() {
+  const out=[];
+  for(let i=0;i<22;i++){
+    out.push(baseNdr('DSO',3,TODAY,pick(HUBS.DSO.zones),{
+      attempt_number:1, reason_code:'CUSTOMER_UNAVAILABLE',
+      customer_whatsapp_response:'ATTEMPT_CONFIRMED',
+      customer_whatsapp_response_timestamp: addSec(ts(TODAY,18,rndInt(30,55)),rndInt(300,900)),
+      attempt_timestamp:ts(TODAY,18,rndInt(30,55)),
+      geo_validated:true, dwell_time_seconds:rndInt(90,240),
+    }));
+  }
+  return out;
+}
+
+// P17 — Recovered from W1 (41 records - mark as delivered, Wave 3 slot)
+// These are Wave 1 NDRs that got reattempted and delivered
+// We include them as Wave 2 records with a special flag
+function genP17() {
+  const out=[];
+  for(let i=0;i<41;i++){
+    out.push(baseNdr('DSO',3,TODAY,pick(HUBS.DSO.zones),{
+      attempt_number:2, reason_code:'CUSTOMER_UNAVAILABLE',
+      customer_whatsapp_response:'ATTEMPT_CONFIRMED',
+      geo_validated:true, dwell_time_seconds:rndInt(200,600),
+      // Mark as recovery success
+      delivery_sla:'SAME_DAY',
+      zone_today_ndr_rate:parseFloat(rnd(0.05,0.12).toFixed(2)),
+    }));
+  }
+  return out;
+}
+
+// P18 — Al Suwaidi zone mapping (62)
+function genP18() {
+  const out=[];
+  const riders=['R11-RUH','R14-RUH','R17-RUH','R19-RUH','R22-RUH','R25-RUH'];
+  for(let i=0;i<62;i++){
+    out.push(baseNdr('RUH',1,TODAY,'Al Suwaidi',{
+      rider_id:pick(riders), postcode:`SUW-${rndInt(300,399)}`,
+      reason_code:Math.random()<0.78?'ADDRESS_LANDMARK_NOT_FOUND':'WRONG_ADDRESS',
+      customer_address_previously_successful:false,
+      zone_today_ndr_rate:0.41, zone_baseline_ndr_rate_30day:0.14,
+      geo_validated:false, dwell_time_seconds:rndInt(120,360),
+    }));
+  }
+  return out;
+}
+
+// P19 — Prayer time Dhuhr (34)
+function genP19() {
+  const out=[];
+  for(let i=0;i<34;i++){
+    const m=rndInt(5,55);
+    out.push(baseNdr('RUH',1,TODAY,pick(HUBS.RUH.zones),{
+      reason_code:'CUSTOMER_UNAVAILABLE_PRAYER_TIME',
+      attempt_timestamp:ts(TODAY,12,m), geo_validated:true,
+      dwell_time_seconds:rndInt(120,240), customer_whatsapp_response:'NO_RESPONSE',
+    }));
+  }
+  return out;
+}
+
+// P20 — Customer elimination do-not-attempt (18)
+function genP20() {
+  const out=[];
+  // 6x COD refusal
+  for(let i=0;i<6;i++){
+    const val=parseFloat(rnd(100,500).toFixed(2));
+    out.push(baseNdr('RUH',1,TODAY,pick(HUBS.RUH.zones),{
+      payment_type:'COD', order_value:val, cod_amount:val,
+      customer_cod_refusal_count:rndInt(3,6), customer_cod_refusal_rate:0.70,
+      attempt_number:2, reason_code:'CUSTOMER_REFUSED_COD',
+      customer_whatsapp_response:'NO_RESPONSE',
+    }));
+  }
+  // 4x high RTO
+  for(let i=0;i<4;i++){
+    out.push(baseNdr('RUH',1,TODAY,pick(HUBS.RUH.zones),{
+      customer_lifetime_rto_rate:parseFloat(rnd(0.62,0.85).toFixed(2)),
+      attempt_number:2, reason_code:'CUSTOMER_UNAVAILABLE',
+      customer_whatsapp_response:'NO_RESPONSE',
+    }));
+  }
+  // 3x phone unreachable + never succeeded
+  for(let i=0;i<3;i++){
+    out.push(baseNdr('RUH',1,TODAY,pick(HUBS.RUH.zones),{
+      reason_code:'PHONE_UNREACHABLE', customer_address_previously_successful:false,
+      attempt_number:2, customer_whatsapp_response:'NO_RESPONSE',
+    }));
+  }
+  // 3x open box attempt 2
+  for(let i=0;i<3;i++){
+    out.push(baseNdr('RUH',1,TODAY,pick(HUBS.RUH.zones),{
+      reason_code:'CUSTOMER_WANTS_OPEN_BOX',
+      customer_open_box_request_history:rndInt(2,4), attempt_number:2,
+      customer_whatsapp_response:'NO_RESPONSE',
+    }));
+  }
+  // 2x disputed + zero engagement
+  for(let i=0;i<2;i++){
+    out.push(baseNdr('RUH',1,TODAY,pick(HUBS.RUH.zones),{
+      customer_whatsapp_response:'ATTEMPT_DISPUTED',
+      customer_whatsapp_engagement_rate:parseFloat(rnd(0.0,0.05).toFixed(2)),
+      attempt_number:2, reason_code:'CUSTOMER_UNAVAILABLE', dwell_time_seconds:rndInt(10,28),
+      geo_validated:false,
+    }));
+  }
+  return out;
+}
+
+// P21 — Hold and retry borderline (9)
+function genP21() {
+  const out=[];
+  for(let i=0;i<9;i++){
+    out.push(baseNdr('RUH',1,TODAY,pick(HUBS.RUH.zones),{
+      attempt_number:1, reason_code:'CUSTOMER_UNAVAILABLE_PRAYER_TIME',
+      customer_whatsapp_response:'NO_RESPONSE',
+      customer_lifetime_rto_rate:parseFloat(rnd(0.05,0.28).toFixed(2)),
+      geo_validated:true, dwell_time_seconds:rndInt(120,240),
+    }));
+  }
+  return out;
+}
+
+// P22 — Prayer time Asr (31)
+function genP22() {
+  const out=[];
+  for(let i=0;i<31;i++){
+    const m=rndInt(30,59);
+    out.push(baseNdr('RUH',2,TODAY,pick(HUBS.RUH.zones),{
+      reason_code:'CUSTOMER_UNAVAILABLE_PRAYER_TIME',
+      attempt_timestamp:ts(TODAY,15,m),
+      geo_validated:true, dwell_time_seconds:rndInt(120,240),
+      customer_whatsapp_response:'NO_RESPONSE',
+    }));
+  }
+  return out;
+}
+
+// P23 — Al Malaz repeat zone issue (24)
+function genP23() {
+  const out=[];
+  for(let i=0;i<24;i++){
+    out.push(baseNdr('RUH',2,TODAY,'Al Malaz',{
+      reason_code:Math.random()<0.67?'WRONG_ADDRESS':'ADDRESS_LANDMARK_NOT_FOUND',
+      zone_today_ndr_rate:0.29, zone_baseline_ndr_rate_30day:0.13,
+    }));
+  }
+  return out;
+}
+
+// P24 — High-value COD SAR (14)
+function genP24() {
+  const out=[];
+  for(let i=0;i<14;i++){
+    const val=parseFloat(rnd(800,2400).toFixed(2));
+    out.push(baseNdr('RUH',2,TODAY,pick(HUBS.RUH.zones),{
+      payment_type:'COD', order_value:val, cod_amount:val, attempt_number:2,
+      reason_code:Math.random()<0.5?'PHONE_UNREACHABLE':'CUSTOMER_UNAVAILABLE',
+      customer_whatsapp_response:'NO_RESPONSE',
+    }));
+  }
+  return out;
+}
+
+// P25 — Diplomatic Quarter access (11)
+function genP25() {
+  const out=[];
+  for(let i=0;i<11;i++){
+    out.push(baseNdr('RUH',2,TODAY,'Diplomatic Quarter',{
+      reason_code:'ACCESS_DENIED', geo_validated:true,
+      dwell_time_seconds:rndInt(60,180),
+    }));
+  }
+  return out;
+}
+
+// P26 — Carryover attempt 2 (28)
+function genP26() {
+  const out=[];
+  for(let i=0;i<28;i++){
+    out.push(baseNdr('RUH',3,TODAY,pick(HUBS.RUH.zones),{
+      attempt_number:2, reason_code:pick(['CUSTOMER_UNAVAILABLE','PHONE_UNREACHABLE','WRONG_ADDRESS']),
+    }));
+  }
+  return out;
+}
+
+// P27 — RUH W1 recovered (38)
+function genP27() {
+  const out=[];
+  for(let i=0;i<38;i++){
+    out.push(baseNdr('RUH',3,TODAY,pick(HUBS.RUH.zones),{
+      attempt_number:2, reason_code:'CUSTOMER_UNAVAILABLE',
+      customer_whatsapp_response:'ATTEMPT_CONFIRMED',
+      geo_validated:true, dwell_time_seconds:rndInt(200,600),
+    }));
+  }
+  return out;
+}
+
+// P28 — Yesterday unresolved (3 DSO)
+function genP28() {
+  const out=[];
+  for(let i=0;i<3;i++){
+    out.push(baseNdr('DSO',rndInt(1,3),YESTERDAY,pick(HUBS.DSO.zones),{
+      reason_code:'CUSTOMER_UNAVAILABLE', attempt_number:2,
+      customer_whatsapp_response:'NO_RESPONSE',
+      zone_today_ndr_rate:0.15, zone_baseline_ndr_rate_30day:0.13,
+    }));
+  }
+  return out;
+}
+
+// P29 — R07-DSO yesterday flags (5)
+function genP29() {
+  const out=[];
+  for(let i=0;i<5;i++){
+    const t=addSec(ts(YESTERDAY,8,1),i*rndInt(18,28));
+    out.push(baseNdr('DSO',1,YESTERDAY,'Dubai Silicon Oasis',{
+      rider_id:'R07-DSO', reason_code:'CUSTOMER_UNAVAILABLE', reason_code_geo_gated:true,
+      geo_validated:true, dwell_time_seconds:rndInt(15,35), attempt_timestamp:t,
+      customer_whatsapp_response:i<2?'ATTEMPT_DISPUTED':'NO_RESPONSE',
+      rider_30day_ndr_rate:0.12,
+    }));
+  }
+  return out;
+}
+
+// P30 — Al Suwaidi ongoing yesterday (12 RUH)
+function genP30() {
+  const out=[];
+  for(let i=0;i<12;i++){
+    out.push(baseNdr('RUH',1,YESTERDAY,'Al Suwaidi',{
+      postcode:`SUW-${rndInt(300,399)}`,
+      reason_code:'ADDRESS_LANDMARK_NOT_FOUND',
+      customer_address_previously_successful:false,
+      zone_today_ndr_rate:0.38, zone_baseline_ndr_rate_30day:0.14,
+    }));
+  }
+  return out;
+}
+
+// P31 — Yesterday recovered (noise records with low rate = successful waves)
+function genP31(hubId, count) {
+  const out=[];
+  for(let i=0;i<count;i++){
+    const hub=HUBS[hubId];
+    out.push(baseNdr(hubId,rndInt(1,3),YESTERDAY,pick(hub.zones),{
+      zone_today_ndr_rate:parseFloat(rnd(0.10,0.15).toFixed(2)),
+      zone_baseline_ndr_rate_30day:parseFloat(rnd(0.10,0.14).toFixed(2)),
+    }));
+  }
+  return out;
+}
+
+// P32 — Yesterday RTOs (28 total)
+function genP32(hubId, count) {
+  const out=[];
+  for(let i=0;i<count;i++){
+    const hub=HUBS[hubId];
+    out.push(baseNdr(hubId,rndInt(1,2),YESTERDAY,pick(hub.zones),{
+      customer_lifetime_rto_rate:parseFloat(rnd(0.55,0.85).toFixed(2)),
+      attempt_number:2, reason_code:pick(['CUSTOMER_REFUSED_COD','PHONE_UNREACHABLE']),
+      customer_whatsapp_response:'NO_RESPONSE',
+    }));
+  }
+  return out;
+}
+
+// ── Noise filler ──────────────────────────────────────────────────────────
+function genNoise(hubId, waveNum, date, count) {
+  const out=[];
+  for(let i=0;i<count;i++) {
+    out.push(baseNdr(hubId,waveNum,date,pick(HUBS[hubId].zones)));
+  }
+  return out;
+}
+
+// ── Assemble ──────────────────────────────────────────────────────────────
+function buildAll() {
+  // DSO TODAY
+  const p1=genP1(), p2=genP2(), p3=genP3(), p4=genP4(), p5=genP5();
+  const p6=genP6(), p7=genP7(), p8=genP8(), p9=genP9();
+  const dsoW1Pattern = [...p1,...p2,...p3,...p4,...p5,...p6,...p7,...p8,...p9];
+  // DSO W1 target 950 NDRs
+  const dsoW1Noise = genNoise('DSO',1,TODAY, Math.max(0, 950 - dsoW1Pattern.length));
+
+  const p10=genP10(), p11=genP11(), p12=genP12(), p13=genP13(), p14=genP14(), p15=genP15();
+  const dsoW2Pattern = [...p10,...p11,...p12,...p13,...p14,...p15];
+  const dsoW2Noise = genNoise('DSO',2,TODAY, Math.max(0, 1050 - dsoW2Pattern.length));
+
+  const p16=genP16(), p17=genP17();
+  const dsoW3Pattern = [...p16,...p17];
+  const dsoW3Noise = genNoise('DSO',3,TODAY, Math.max(0, 800 - dsoW3Pattern.length));
+
+  // RUH TODAY
+  const p18=genP18(), p19=genP19(), p20=genP20(), p21=genP21();
+  const ruhW1Pattern = [...p18,...p19,...p20,...p21];
+  const ruhW1Noise = genNoise('RUH',1,TODAY, Math.max(0, 780 - ruhW1Pattern.length));
+
+  const p22=genP22(), p23=genP23(), p24=genP24(), p25=genP25();
+  const ruhW2Pattern = [...p22,...p23,...p24,...p25];
+  const ruhW2Noise = genNoise('RUH',2,TODAY, Math.max(0, 820 - ruhW2Pattern.length));
+
+  const p26=genP26(), p27=genP27();
+  const ruhW3Pattern = [...p26,...p27];
+  const ruhW3Noise = genNoise('RUH',3,TODAY, Math.max(0, 600 - ruhW3Pattern.length));
+
+  // YESTERDAY
+  const p28=genP28(), p29=genP29(), p30=genP30();
+  const p31dso=genP31('DSO',248), p31ruh=genP31('RUH',196);
+  const p32dso=genP32('DSO',16),  p32ruh=genP32('RUH',12);
+  const ydayDso = [...p28,...p29,...p31dso,...p32dso];
+  const ydayRuh = [...p30,...p31ruh,...p32ruh];
+  // Pad to targets
+  const ydayDsoNoise = genNoise('DSO',1,YESTERDAY, Math.max(0, 280 - ydayDso.length));
+  const ydayRuhNoise = genNoise('RUH',1,YESTERDAY, Math.max(0, 220 - ydayRuh.length));
 
   return [
-    ...p1, ...p5_dso, ...dso_w1_noise,
-    ...p4, ...dso_w2_noise,
-    ...dso_w3_noise,
-    ...p2, ...p5_ruh, ...ruh_w1_noise,
-    ...p3, ...ruh_w2_noise,
-    ...ruh_w3_noise,
+    ...dsoW1Pattern, ...dsoW1Noise,
+    ...dsoW2Pattern, ...dsoW2Noise,
+    ...dsoW3Pattern, ...dsoW3Noise,
+    ...ruhW1Pattern, ...ruhW1Noise,
+    ...ruhW2Pattern, ...ruhW2Noise,
+    ...ruhW3Pattern, ...ruhW3Noise,
+    ...ydayDso, ...ydayDsoNoise,
+    ...ydayRuh, ...ydayRuhNoise,
   ];
 }
 
-// ── Wave records ───────────────────────────────────────────────────────────
-
-function buildWaves() {
-  return WAVE_DEFS.map(w => {
-    const [dh, dm] = w.dispatch.split(':').map(Number);
-    const [ch, cm] = w.close.split(':').map(Number);
-    return {
-      id: uuid(),
-      hub_id: w.hub,
-      wave_number: w.waveNum,
-      wave_date: TODAY,
-      dispatch_time: tsAt(TODAY, dh, dm),
-      close_time: tsAt(TODAY, ch, cm),
-      status: w.waveNum === 1 ? 'CLOSED' : w.waveNum === 2 ? 'ACTIVE' : 'COMPLETE',
-      total_orders: w.count + rndInt(50, 150),
-      total_ndrs: w.count,
-      intelligence_run_at: w.waveNum === 1 ? tsAt(TODAY, 11, 15) : null,
-      created_at: new Date().toISOString(),
-    };
-  });
-}
-
 // ── Supabase insert ────────────────────────────────────────────────────────
-
-async function supabaseInsert(table, records, batchSize = 200) {
-  let inserted = 0;
-  for (let i = 0; i < records.length; i += batchSize) {
-    const batch = records.slice(i, i + batchSize);
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/${table}`, {
-      method: 'POST',
-      headers: {
-        'apikey': SUPABASE_KEY,
-        'Authorization': `Bearer ${SUPABASE_KEY}`,
-        'Content-Type': 'application/json',
-        'Prefer': 'return=minimal',
+async function insert(table, rows, batchSize=250) {
+  let done=0;
+  for(let i=0;i<rows.length;i+=batchSize) {
+    const batch=rows.slice(i,i+batchSize);
+    const res=await fetch(`${SUPA_URL}/rest/v1/${table}`,{
+      method:'POST',
+      headers:{
+        apikey:SUPA_KEY, Authorization:`Bearer ${SUPA_KEY}`,
+        'Content-Type':'application/json', Prefer:'return=minimal',
       },
-      body: JSON.stringify(batch),
+      body:JSON.stringify(batch),
     });
-    if (!res.ok) {
-      const err = await res.text();
-      throw new Error(`Insert failed on ${table} batch ${i}: ${err}`);
-    }
-    inserted += batch.length;
-    process.stdout.write(`\r  ${table}: ${inserted}/${records.length} rows inserted`);
+    if(!res.ok){ const e=await res.text(); throw new Error(`${table} batch ${i}: ${e}`); }
+    done+=batch.length;
+    process.stdout.write(`\r  ${table}: ${done}/${rows.length}`);
   }
-  console.log(`\r  ${table}: ${inserted} rows ✓                    `);
-  return inserted;
+  console.log(`\r  ${table}: ${rows.length} rows ✓                `);
 }
 
 // ── Main ───────────────────────────────────────────────────────────────────
-
 async function main() {
   console.log('\n═══════════════════════════════════════');
-  console.log('  NDR Ops — Dataset Generator');
+  console.log('  NDR Ops v2 — Dataset Generator');
   console.log('═══════════════════════════════════════\n');
 
-  console.log('Building records...');
-  const ndrs = buildAllRecords();
+  const ndrs  = buildAll();
   const waves = buildWaves();
 
-  // Verify counts
-  const countBySlot = {};
-  ndrs.forEach(r => {
-    const k = `${r.hub_id}-W${r.wave_number}`;
-    countBySlot[k] = (countBySlot[k] || 0) + 1;
+  // Distribution report
+  const slots={};
+  ndrs.forEach(r=>{
+    const k=`${r.hub_id} W${r.wave_number} ${r.wave_number>0?'TODAY':'YDAY'} (${r.attempt_timestamp?.slice(0,10)||'no-ts'})`;
+    slots[k]=(slots[k]||0)+1;
   });
-  console.log('\nRecord distribution:');
-  Object.entries(countBySlot).sort().forEach(([k,v]) => console.log(`  ${k}: ${v}`));
+  console.log('Distribution:');
+  Object.entries(slots).sort().forEach(([k,v])=>console.log(`  ${k}: ${v}`));
   console.log(`  TOTAL: ${ndrs.length}\n`);
 
-  // Count pattern records
-  const p1Count = ndrs.filter(r => r.rider_id === 'R07-DSO').length;
-  const p2Count = ndrs.filter(r => r.zone_name === 'Al Suwaidi' && r.reason_code === 'ADDRESS_LANDMARK_NOT_FOUND').length;
-  const p3Count = ndrs.filter(r => r.reason_code === 'CUSTOMER_UNAVAILABLE_PRAYER_TIME').length;
-  const p4Count = ndrs.filter(r => r.order_value >= 800 && r.payment_type === 'COD' && r.attempt_number >= 2).length;
-  console.log('Seeded patterns:');
-  console.log(`  P1 Rider fraud R07-DSO: ${p1Count} records`);
-  console.log(`  P2 Al Suwaidi mapping failure: ${p2Count}+ records`);
-  console.log(`  P3 Prayer time cluster: ${p3Count} records`);
-  console.log(`  P4 High-value COD at risk: ${p4Count} records`);
-  console.log(`  P5 Customer elimination: ${ndrs.filter(r => r.customer_cod_refusal_count >= 2 || r.customer_lifetime_rto_rate > 0.6).length} records\n`);
+  // Pattern checks
+  console.log('Pattern checks:');
+  console.log(`  P1  R07-DSO fraud:        ${ndrs.filter(r=>r.rider_id==='R07-DSO'&&r.dwell_time_seconds>0&&r.dwell_time_seconds<40).length} records`);
+  console.log(`  P2  R07-DSO pending:      ${ndrs.filter(r=>r.rider_id==='R07-DSO'&&r.attempt_number===0).length} records`);
+  console.log(`  P3  Same-route reattempt: ${ndrs.filter(r=>r.customer_whatsapp_response==='ATTEMPT_CONFIRMED'&&r.wave_number===1&&r.hub_id==='DSO').length} records`);
+  console.log(`  P10 BAR-341 mapping:      ${ndrs.filter(r=>r.postcode==='BAR-341').length} records`);
+  console.log(`  P18 Al Suwaidi TODAY:     ${ndrs.filter(r=>r.zone_name==='Al Suwaidi'&&r.attempt_timestamp?.startsWith(TODAY)).length} records`);
+  console.log(`  P19 Prayer Dhuhr:         ${ndrs.filter(r=>r.reason_code==='CUSTOMER_UNAVAILABLE_PRAYER_TIME'&&r.hub_id==='RUH'&&r.wave_number===1).length} records`);
+  console.log(`  P22 Prayer Asr:           ${ndrs.filter(r=>r.reason_code==='CUSTOMER_UNAVAILABLE_PRAYER_TIME'&&r.hub_id==='RUH'&&r.wave_number===2).length} records`);
+  console.log(`  P29 R07 yesterday:        ${ndrs.filter(r=>r.rider_id==='R07-DSO'&&r.attempt_timestamp?.startsWith(YESTERDAY)).length} records`);
+  console.log(`  P30 Al Suwaidi YDAY:      ${ndrs.filter(r=>r.zone_name==='Al Suwaidi'&&r.attempt_timestamp?.startsWith(YESTERDAY)).length} records\n`);
 
   console.log('Inserting into Supabase...\n');
-  await supabaseInsert('ndr_waves', waves);
-  await supabaseInsert('ndr_ndrs', ndrs);
+  await insert('ndr_waves', waves);
+  await insert('ndr_ndrs',  ndrs);
 
-  // Fetch wave IDs for display
-  const waveRes = await fetch(`${SUPABASE_URL}/rest/v1/ndr_waves?select=id,hub_id,wave_number,status`, {
-    headers: { 'apikey': SUPABASE_KEY, 'Authorization': `Bearer ${SUPABASE_KEY}` }
+  // Verify
+  const cr = await fetch(`${SUPA_URL}/rest/v1/ndr_ndrs?select=count`,{
+    headers:{apikey:SUPA_KEY,Authorization:`Bearer ${SUPA_KEY}`,Prefer:'count=exact',Range:'0-0'},
   });
-  const waveData = await waveRes.json();
-  console.log('\nWaves inserted:');
-  waveData.sort((a,b) => a.hub_id.localeCompare(b.hub_id) || a.wave_number - b.wave_number)
-    .forEach(w => console.log(`  ${w.hub_id} Wave ${w.wave_number} [${w.status}] — id: ${w.id}`));
+  const total = cr.headers.get('content-range')?.split('/')[1];
+  console.log(`\nTotal in Supabase: ${total} NDRs`);
 
-  // Verify NDR count
-  const countRes = await fetch(`${SUPABASE_URL}/rest/v1/ndr_ndrs?select=count`, {
-    headers: { 'apikey': SUPABASE_KEY, 'Authorization': `Bearer ${SUPABASE_KEY}`, 'Prefer': 'count=exact', 'Range': '0-0' }
+  // Print wave IDs
+  const wr = await fetch(`${SUPA_URL}/rest/v1/ndr_waves?select=id,hub_id,wave_number,wave_date,status&order=hub_id.asc,wave_date.desc,wave_number.asc`,{
+    headers:{apikey:SUPA_KEY,Authorization:`Bearer ${SUPA_KEY}`},
   });
-  const total = countRes.headers.get('content-range')?.split('/')[1];
-  console.log(`\nTotal NDRs in Supabase: ${total}`);
-  console.log('\n✓ Dataset ready.\n');
+  const waveData=await wr.json();
+  console.log('\nWave IDs:');
+  waveData.forEach(w=>console.log(`  ${w.hub_id} W${w.wave_number} ${w.wave_date} [${w.status}] ${w.id}`));
+  console.log('\n✓ Done.\n');
 }
 
-main().catch(err => { console.error('\n✗ Error:', err.message); process.exit(1); });
+main().catch(e=>{console.error('\n✗',e.message);process.exit(1);});
