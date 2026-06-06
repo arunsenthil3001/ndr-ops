@@ -1,105 +1,95 @@
-# NDR Ops
+# NDR Ops — noon Last-Mile Intelligence
 
-AI-powered last-mile delivery operations intelligence for **noon** — GCC's leading ecommerce platform operating across UAE, KSA, Egypt and Kuwait.
+Internal ops intelligence tool for noon's last-mile delivery operations across UAE, KSA, Egypt and Kuwait. Gives hub managers a decision queue after each dispatch and supervisors a real-time alert feed during the delivery window.
 
 ## The Problem
 
-When a delivery fails, an NDR (Non-Delivery Report) is created. Ops teams receive hundreds of NDRs per wave with no easy way to distinguish fraud, systemic failures, and legitimate exceptions. The result: riders making hopeless re-attempts, lost COD revenue, and missed same-day recovery windows.
+noon's last-mile operations run 3 dispatch waves per day. When a delivery fails, an NDR (Non-Delivery Report) is created. With hundreds of NDRs per wave and no pattern detection, hub managers waste hours manually triaging: some orders are genuinely recoverable today, some are fraud, some need address fixes, some should be RTOed. Without clear signal, the default is "retry everything" — wasting rider time and losing the same-day window.
+
+## System Boundary
+
+**We own:**
+- Real-time anomaly detection during the delivery window
+- Post-scan NDR classification (redispatch / hold / RTO)
+- Hub manager decision queue
+- Structured output consumed by LM portal + rider app team
+- Wave-level impact tracking
+
+**We do NOT own:**
+- Dispatch creation → LM portal
+- Rider assignment → LM portal
+- Customer WhatsApp comms → existing comms system
+- Rider app UI → rider app team
 
 ## Two Operating Horizons
 
-**Real-time (during wave) — supervisor facing**
-Anomalies detected as they happen. Fake attempt clusters trigger at NDR #4. Prayer time windows surfaced before assignments go out. No waiting for the wave to close.
+**Real-time (during wave) — supervisor on floor, mobile**
+Anomaly detection fires during the delivery window. Fake attempt clusters trigger at NDR #4 from a single rider. Prayer time windows surfaced 15 minutes before Riyadh assignments. Zone mapping failures caught as they emerge, not after the wave closes.
 
-**Inter-wave (between waves) — hub manager facing**
-After each wave closes, the AI analyses all NDRs, pre-processes them with rule-based flags, then calls Groq LLaMA for prescriptive intelligence. The output is a decision queue — not a report — with actions that must be confirmed before the next wave dispatches.
+**Inter-wave (between waves) — hub manager, desktop/tablet**
+After each wave closes, the AI analyses all NDRs, pre-processes them with rule-based classification, then calls the LLM for pattern explanation and action prioritisation. Output is a decision queue sorted by cost-of-inaction — the hub manager confirms or overrides each classification before the next wave dispatches.
 
 ## North Star Metric
 
-**Same-day recovery rate** — orders that failed in Wave 1 and were successfully delivered in Wave 2 or Wave 3.
+**Same-day recovery rate** — NDRs from one dispatch that are successfully delivered in the next dispatch. Tracked in the Impact Summary at the top of every session.
 
-## Where the LLM Does Real Work vs Rule-Based Pre-processing
+## Where LLM Does Real Work vs Rule-Based
 
-The system is deliberately two-stage:
-
-**Rule-based (fast, deterministic):**
+**Rule-based (fast, deterministic, no LLM cost):**
 - Fake attempt scoring: NDR timing gaps + dwell time + disputed WhatsApp responses
-- Zone anomaly detection: today rate vs 30-day baseline
-- High-value COD filtering: order value + payment type + attempt count
-- Customer elimination: COD refusal history, RTO rate, address success history
+- Zone anomaly detection: today rate vs 30-day baseline (flag if >1.5×)
+- Per-NDR classification: REDISPATCH / HOLD / RTO based on geo validation, dwell time, WA response, attempt history, customer RTO rate
+- Cost of inaction per NDR: (3 - attempt_number) × AED 22 + AED 45 RTO cost
 
-**LLM (Groq LLaMA-3.3-70b):**
-- Synthesises all pre-processed signals into human-readable findings
-- Distinguishes systemic failures from random noise
-- Recognises context (prayer times, market-specific COD behaviour)
-- Generates a prioritised action list with named owners and deadlines
-- Sets a same-day recovery target for the next wave
-
-## Seeded Patterns
-
-| Pattern | Description | Records |
-|---------|-------------|---------|
-| P1 | Rider fraud — R07-DSO, 23 NDRs in 10 min, dwell 15–35s | 23 |
-| P2 | Zone mapping failure — Al Suwaidi, RUH, 41% NDR rate vs 14% baseline | 60 |
-| P3 | Prayer time cluster — RUH Wave 2, 12:05–12:55pm (LEGITIMATE) | 34 |
-| P4 | High-value COD at risk — DSO Wave 2, AED 800–2,400, attempt 2 | 11 |
-| P5 | Customer elimination — do-not-attempt + hold-retry | 27 |
+**LLM (Groq LLaMA-3.3-70b — ~800-1200 tokens input, never raw rows):**
+- Explains *why* patterns exist (systemic vs random, prayer time vs fraud)
+- Reasons about ambiguous cases with market context (COD significance, GCC prayer windows)
+- Ranks actions by recovery value with specific deadlines and owners
+- Generates rider-level suggestions per order
+- Distinguishes address infrastructure failures from rider behaviour failures
 
 ## Supabase Schema
 
-- `ndr_ndrs` — core NDR dataset (2,000 records seeded)
-- `ndr_waves` — wave metadata, dispatch/close times, status
-- `ndr_briefs` — LLM intelligence output, stored per wave run
-- `ndr_tasks` — decision queue items, actioned by hub managers
-- `ndr_outcomes` — same-day recovery tracking
+| Table | Purpose |
+|-------|---------|
+| `ndr_ndrs` | Core NDR dataset — 2,000 seeded records, 47 fields per row |
+| `ndr_waves` | Wave metadata — dispatch/close times, status, intelligence_run_at |
+| `ndr_briefs` | LLM intelligence output, one per wave run |
+| `ndr_tasks` | Decision queue items — one per NDR, actioned by hub managers |
+| `ndr_outcomes` | Same-day recovery tracking |
 
 ## Running Locally
 
 ```bash
-git clone https://github.com/arunsenthil/ndr-ops
+git clone https://github.com/arunsenthil3001/ndr-ops
 cd ndr-ops
 npm install
 cp .env.example .env.local
-# Fill in your keys in .env.local
+# Fill in .env.local — Supabase keys from project settings,
+# Groq key from console.groq.com (free tier available)
 npm run dev
 ```
 
 Open [http://localhost:3000](http://localhost:3000)
 
-To populate the database:
-```bash
-node scripts/generate-and-import.js
-```
-
-## Environment Variables
-
-```
-NEXT_PUBLIC_SUPABASE_URL=
-NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=
-SUPABASE_SECRET_KEY=
-GROQ_API_KEY=
-```
-
-Get a free Groq API key at [console.groq.com](https://console.groq.com)
-
-## Deploying to Vercel
+## How to Deploy to Vercel
 
 ```bash
 npx vercel --prod
 ```
 
-Add all four environment variables in the Vercel dashboard under Project Settings → Environment Variables.
+Add environment variables in Vercel Dashboard → Project Settings → Environment Variables. All four keys are required; GROQ_API_KEY gates the intelligence API.
 
 ## Production Extension Path
 
-> Replace CSV import with live rider app event stream. Add Supabase auth to map hub managers to their hubs. Wire real-time monitor to webhook from rider app.
+> Replace Supabase NDR import with live WMS webhook. Add Supabase auth for hub manager login. Connect supervisor actions to WhatsApp Business API. Feed LM portal via structured API output.
 
-- **Live data**: Replace `generate-and-import.js` with a webhook listener from the rider mobile app. NDR events stream in as they're filed.
-- **Auth**: Add Supabase Auth + RLS policies. Hub managers see only their hub's data. Supervisors get read-only across hubs.
-- **Push alerts**: Supabase Realtime subscriptions replace SSE simulation. Critical alerts push to Slack/WhatsApp.
-- **Outcome tracking**: After Wave 2, automatically mark Wave 1 NDRs as RECOVERED/RTO based on delivery scan events.
-- **Analytics**: Layer a BI view on `ndr_outcomes` for weekly recovery rate trends, rider performance, zone health.
+- **Live data**: Replace `scripts/generate-and-import.js` with a webhook listener from the WMS/rider app. NDRs arrive as scan events in real time.
+- **Auth**: Add Supabase Auth + RLS. Hub managers see only their hub. Supervisors get cross-hub read access.
+- **WhatsApp delivery**: Wire `/api/supervisor` responses to WhatsApp Business API — the message templates are already generated, just need a sender.
+- **LM portal integration**: `/api/tasks?status=CONFIRMED` becomes a pull endpoint for the LM portal to pick up redispatch confirmations and RTO instructions.
+- **Outcome tracking**: After Wave 2 scan events arrive, auto-match against Wave 1 task confirmations to compute actual same-day recovery rate.
 
 ---
 
-Built by **Arun BS** — [LinkedIn](https://linkedin.com/in/arunbs) · [Financial OS](https://financialos.in)
+Built by **Arun BS** · [LinkedIn](https://linkedin.com/in/arunbs) · [Financial OS](https://financialos.in)

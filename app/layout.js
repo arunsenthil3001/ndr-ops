@@ -1,8 +1,8 @@
 import './globals.css';
 
 export const metadata = {
-  title: 'NDR Ops — noon Delivery Intelligence',
-  description: 'Last-mile delivery operations intelligence for noon GCC',
+  title: 'NDR Ops — noon Last-Mile Intelligence',
+  description: 'Internal ops intelligence for noon last-mile delivery across UAE, KSA, Egypt, Kuwait',
 };
 
 export const viewport = {

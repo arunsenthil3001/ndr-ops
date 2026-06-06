@@ -6,13 +6,11 @@ module.exports = {
       colors: {
         navy: '#0a0f1e',
         critical: '#ef4444',
-        high: '#f59e0b',
-        medium: '#3b82f6',
-        success: '#10b981',
+        high:     '#f59e0b',
+        medium:   '#3b82f6',
+        success:  '#10b981',
       },
-      fontFamily: {
-        sans: ['Inter', 'sans-serif'],
-      },
+      fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] },
     },
   },
   plugins: [],
